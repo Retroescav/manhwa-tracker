@@ -1,0 +1,34 @@
+name: Check MangaUpdates access
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check public series details
+        run: |
+          endpoint=https://api.mangaupdates.com/v1/series/21549918470
+          body="$(mktemp)"
+          trap 'rm -f "$body"' EXIT
+          status="$(curl --silent --show-error --max-time 20 -H 'Accept: application/json' --output "$body" --write-out '%{http_code}' "$endpoint")"
+          echo "MangaUpdates HTTP $status"
+          if [ "$status" != 200 ]; then
+            echo "::error::The runner could not read the public MangaUpdates endpoint (HTTP $status)."
+            exit 1
+          fi
+          if ! jq -e '
+            .series_id == 21549918470 and
+            (.title | type == "string") and
+            (.image.url.original | type == "string") and
+            (.latest_chapter | type == "number") and
+            (.last_updated.as_rfc3339 | type == "string")
+          ' "$body" >/dev/null; then
+            echo "::error::The response did not contain the expected catalog fields for this sample."
+            exit 1
+          fi
+          jq '{series_id, title, latest_chapter, last_updated: .last_updated.as_rfc3339}' "$body"
