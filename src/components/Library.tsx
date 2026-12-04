@@ -1,0 +1,377 @@
+﻿import { useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { cachedCatalog, cacheSeries, day, fetchSeries, localCatalog } from '../services/mangaupdates'
+import type { SeriesMetadata } from '../services/mangaupdates'
+import type { Database, EditableReadingEntry, ReadingEntry } from '../types/database'
+import { nextChapterUrl, webUrl } from '../utils/readingLink'
+import { BrandMark } from './BrandMark'
+
+type Tab = 'All' | 'Last Read' | 'Continue Reading' | 'It’s Back!'
+const tabs: Tab[] = ['All', 'Last Read', 'Continue Reading', 'It’s Back!']
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
+
+function timestamp(value: string | null | undefined) {
+  const parsed = value ? Date.parse(value) : NaN
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function chapterSetting(value: string) {
+  const normalized = value.trim().replace(',', '.')
+  if (!/^\d+(\.\d+)?$/.test(normalized)) return null
+  const chapter = Number(normalized)
+  return Number.isFinite(chapter) && chapter < Number.MAX_SAFE_INTEGER ? chapter : null
+}
+
+function isBack(entry: ReadingEntry, series: SeriesMetadata | undefined, now: number) {
+  const updated = timestamp(series?.updated)
+  const read = timestamp(entry.last_read_at)
+  const observed = timestamp(entry.last_updated_when_last_read)
+  const window = read && observed ? Math.max(day, read - observed) : 7 * day
+  return !!updated && updated <= now && now - updated <= window
+}
+
+function useCatalog(seriesIds: string) {
+  const [catalog, setCatalog] = useState<Record<string, SeriesMetadata>>({})
+  const [limited, setLimited] = useState(false)
+  useEffect(() => {
+    if (!seriesIds) return
+    const controller = new AbortController()
+    const ids = new Set(seriesIds.split(','))
+    async function load() {
+      const [stored, local] = await Promise.all([cachedCatalog().catch(() => []), localCatalog()])
+      const merged: Record<string, SeriesMetadata> = {}
+      for (const entry of [...stored, ...local]) {
+        if (ids.has(entry.id) && (!merged[entry.id] || merged[entry.id].fetched <= entry.fetched)) {
+          merged[entry.id] = entry
+        }
+      }
+      if (controller.signal.aborted) return
+      setCatalog(merged)
+      setLimited(false)
+      void cacheSeries(Object.values(merged)).catch(() => {})
+      for (const id of ids) {
+        if (controller.signal.aborted) return
+        if (Date.now() - (merged[id]?.fetched ?? 0) < day) continue
+        try {
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)])
+          const entry = await fetchSeries(id, signal)
+          if (controller.signal.aborted) return
+          setCatalog(previous => ({ ...previous, [id]: entry }))
+          void cacheSeries([entry]).catch(() => {})
+        } catch (error) {
+          if (controller.signal.aborted) return
+          if (!(error instanceof Error) || !error.message.endsWith('404')) {
+            setLimited(true)
+            break
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, 850))
+      }
+    }
+    void load()
+    return () => controller.abort()
+  }, [seriesIds])
+  async function importCatalog(file: File) {
+    const parsed: unknown = JSON.parse(await file.text())
+    if (!Array.isArray(parsed)) throw new Error('Invalid catalog file')
+    const allowed = new Set(seriesIds.split(','))
+    const rows: SeriesMetadata[] = parsed.filter(entry =>
+      entry != null && allowed.has(entry.id) && typeof entry.title === 'string' &&
+      Number.isFinite(entry.fetched) &&
+      (entry.updated === null || typeof entry.updated === 'string') &&
+      (entry.latest === null || (Number.isFinite(entry.latest) && entry.latest >= 0)) &&
+      (entry.cover === null || (typeof entry.cover === 'string' && webUrl(entry.cover)?.hostname === 'cdn.mangaupdates.com')),
+    )
+    if (!rows.length) throw new Error('No matching catalog entries')
+    await cacheSeries(rows)
+    setCatalog(previous => {
+      const next = { ...previous }
+      for (const row of rows) {
+        if (!next[row.id] || next[row.id].fetched <= row.fetched) next[row.id] = row
+      }
+      return next
+    })
+  }
+  return { catalog, limited, importCatalog }
+}
+
+function fallbackTitle(entry: ReadingEntry) {
+  if (entry.manual_title) return entry.manual_title
+  const path = webUrl(entry.reading_url)?.pathname
+  const slug = path?.match(/\/(?:comics?|manga|manhwa|series)\/([^/]+)/i)?.[1]
+  if (slug) return slug.replace(/-[a-f0-9]{8,}$/i, '').replaceAll('-', ' ')
+  return 'MangaUpdates #' + entry.mangaupdates_id
+}
+
+function SeriesCard({ entry, series, title, saveChapter, edit, busy }: {
+  entry: ReadingEntry
+  series?: SeriesMetadata
+  title: string
+  saveChapter: (chapter: number) => Promise<boolean>
+  edit: () => void
+  busy: boolean
+}) {
+  const [draft, setDraft] = useState(String(entry.last_read_chapter))
+  const [invalidChapter, setInvalidChapter] = useState(false)
+  const [imageFailed, setImageFailed] = useState(false)
+  const reading = nextChapterUrl(entry.reading_url, entry.last_read_chapter)
+  const latest = entry.manual_latest_chapter ?? series?.latest
+  const hasUnread = latest != null && latest > entry.last_read_chapter
+  const cover = imageFailed ? null : webUrl(series?.cover ?? null)?.href
+  return <article className="series-card">
+    {reading && <a className="card-link" aria-label={'Open next chapter of ' + title} href={reading} target="_blank" rel="noreferrer" />}
+    <div className="cover">
+      <div className="cover-initial" aria-hidden="true">{title.slice(0, 1)}</div>
+      {cover && <img src={cover} alt="" loading="lazy" decoding="async" onError={() => setImageFailed(true)} />}
+      <span className={hasUnread ? 'cover-status unread' : 'cover-status'}>
+        {hasUnread ? (entry.manual_latest_chapter == null ? 'MANGAUPDATES · CH. ' : 'CH. ') + latest
+          : latest != null ? 'CAUGHT UP' : entry.mangaupdates_id ? 'NO CHAPTER DATA' : 'MANUAL'}
+      </span>
+    </div>
+    <div className="series-body">
+      <h2 title={title}>{title}</h2>
+      <div className="series-meta">
+        <span>{entry.last_read_at ? dateFormat.format(new Date(entry.last_read_at)) : 'No reading date'}</span>
+        <button className="icon-btn edit" type="button" onClick={edit} aria-label={'Edit details for ' + title} title="Edit details">⋯</button>
+      </div>
+      <div className="chapter-control">
+        <label>Last read
+          <input aria-label={'Last read chapter for ' + title} inputMode="decimal" value={draft} disabled={busy}
+            aria-invalid={invalidChapter}
+            onChange={event => { setDraft(event.target.value); setInvalidChapter(false) }}
+            onKeyDown={event => {
+              if (event.key === 'Enter') event.currentTarget.blur()
+              if (event.key === 'Escape') { setDraft(String(entry.last_read_chapter)); setInvalidChapter(false) }
+            }}
+            onBlur={async () => {
+              const chapter = chapterSetting(draft)
+              if (chapter === null) {
+                setInvalidChapter(true)
+              } else if (chapter === entry.last_read_chapter) {
+                setDraft(String(entry.last_read_chapter))
+              } else if (!await saveChapter(chapter)) {
+                setDraft(String(entry.last_read_chapter))
+              }
+            }} />
+        </label>
+        <button type="button" className="increment" disabled={busy} aria-label={'Add one chapter to ' + title} onClick={() => {
+          void saveChapter(Number((entry.last_read_chapter + 1).toFixed(10)))
+        }}>+1</button>
+      </div>
+      {invalidChapter && <p className="error chapter-error" role="alert">Enter a non-negative chapter.</p>}
+    </div>
+  </article>
+}
+
+function EntryEditor({ entry, close, save }: {
+  entry: ReadingEntry | null
+  close: () => void
+  save: (changes: EditableReadingEntry) => Promise<boolean>
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { dialog.current?.showModal() }, [])
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const values = new FormData(event.currentTarget)
+    const read = (key: string) => String(values.get(key) ?? '').trim()
+    const id = read('id')
+    const title = read('title')
+    const link = read('link')
+    const latest = read('latest')
+    const chapter = latest ? chapterSetting(latest) : null
+    if ((!id && !title) || (id && !/^[1-9]\d*$/.test(id)) || (link && !webUrl(link)) || (latest && chapter === null)) {
+      setError('Enter a title or numeric MangaUpdates ID, a valid reading URL, and a non-negative chapter.')
+      return
+    }
+    setBusy(true)
+    if (await save({
+      mangaupdates_id: id || null,
+      manual_title: title || null,
+      reading_url: link || null,
+      manual_latest_chapter: chapter,
+      manual_latest_checked_at: chapter === null ? null : new Date().toISOString(),
+    })) {
+      close()
+    } else {
+      setError('Could not save the series. Check the connection or whether this ID already exists.')
+      setBusy(false)
+    }
+  }
+  return <dialog ref={dialog} onCancel={close} className="entry-editor">
+    <form onSubmit={submit}>
+      <h2>{entry ? 'Edit series' : 'Add series'}</h2>
+      <label>Manual title<input name="title" defaultValue={entry?.manual_title ?? ''} /></label>
+      <label>MangaUpdates ID<input name="id" inputMode="numeric" defaultValue={entry?.mangaupdates_id ?? ''} /></label>
+      <label>Reading link<input name="link" type="url" defaultValue={entry?.reading_url ?? ''} /></label>
+      <label>Latest available chapter (optional)<input name="latest" inputMode="decimal" defaultValue={entry?.manual_latest_chapter ?? ''} /></label>
+      {error && <p className="error" role="alert">{error}</p>}
+      <div className="editor-actions"><button type="button" onClick={close}>Cancel</button><button className="primary" disabled={busy}>Save</button></div>
+    </form>
+  </dialog>
+}
+
+export function Library({ client, userId }: { client: SupabaseClient<Database>; userId: string }) {
+  const [entries, setEntries] = useState<ReadingEntry[] | null>(null)
+  const [tab, setTab] = useState<Tab>('All')
+  const [search, setSearch] = useState('')
+  const [sort, setSort] = useState('name-asc')
+  const [hideCaughtUp, setHideCaughtUp] = useState(false)
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const [editing, setEditing] = useState<ReadingEntry | null | undefined>(undefined)
+  const [saving, setSaving] = useState<string[]>([])
+  const locks = useRef(new Set<string>())
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        const result = await client.from('reading_tracker').select('*').eq('user_id', userId).abortSignal(controller.signal)
+        if (controller.signal.aborted) return
+        if (result.error) throw result.error
+        setEntries(result.data)
+      } catch {
+        if (!controller.signal.aborted) setError('Could not load your library.')
+      }
+    })()
+    return () => controller.abort()
+  }, [client, userId, retry])
+  const ids = (entries ?? []).flatMap(entry => entry.mangaupdates_id ? [entry.mangaupdates_id] : []).sort().join(',')
+  const { catalog, limited, importCatalog } = useCatalog(ids)
+  const library = (entries ?? []).map(entry => {
+    const series = entry.mangaupdates_id ? catalog[entry.mangaupdates_id] : undefined
+    const title = entry.manual_title || series?.title || fallbackTitle(entry)
+    return { entry, series, title }
+  })
+  const visible = library.filter(({ entry, series, title }) => {
+    const latest = entry.manual_latest_chapter ?? series?.latest
+    if (hideCaughtUp && latest != null && latest <= entry.last_read_chapter) return false
+    if (tab === 'Last Read') return !!entry.last_read_at
+    if (tab === 'Continue Reading') return latest != null && latest > entry.last_read_chapter
+    if (tab === 'It’s Back!') return isBack(entry, series, now)
+    return title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())
+  }).sort((a, b) => {
+    if (tab === 'Last Read' || sort === 'read' && tab === 'All') return timestamp(b.entry.last_read_at) - timestamp(a.entry.last_read_at)
+    if (tab === 'Continue Reading') return timestamp(b.entry.last_read_at) - timestamp(a.entry.last_read_at) || a.title.localeCompare(b.title)
+    if (tab === 'It’s Back!') return timestamp(b.series?.updated) - timestamp(a.series?.updated)
+    if (sort === 'chapter') return b.entry.last_read_chapter - a.entry.last_read_chapter
+    return (sort === 'name-desc' ? -1 : 1) * a.title.localeCompare(b.title)
+  })
+
+  async function updateEntry(id: string, changes: EditableReadingEntry, expectedChapter?: number) {
+    if (locks.current.has(id)) return false
+    locks.current.add(id)
+    setSaving(previous => [...previous, id])
+    setError('')
+    try {
+      const update = client.from('reading_tracker').update(changes).eq('id', id).eq('user_id', userId)
+      if (expectedChapter !== undefined) update.eq('last_read_chapter', expectedChapter)
+      const result = await update.select().maybeSingle()
+      if (result.error) throw result.error
+      if (!result.data) {
+        setError('This entry changed in another session. The library has been refreshed.')
+        setRetry(value => value + 1)
+        return false
+      }
+      const saved = result.data
+      setEntries(previous => previous?.map(entry => entry.id === id ? saved : entry) ?? null)
+      return true
+    } catch {
+      setError('Could not save the change. Try again.')
+      return false
+    } finally {
+      locks.current.delete(id)
+      setSaving(previous => previous.filter(value => value !== id))
+    }
+  }
+
+  async function saveDetails(changes: EditableReadingEntry) {
+    if (editing) return updateEntry(editing.id, changes)
+    try {
+      const identity = changes.mangaupdates_id
+        ? { mangaupdates_id: changes.mangaupdates_id }
+        : { manual_title: changes.manual_title ?? '' }
+      const result = await client.from('reading_tracker').insert({ ...changes, ...identity, user_id: userId }).select().single()
+      if (result.error) return false
+      setEntries(previous => [...(previous ?? []), result.data])
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  return <>
+    <header className="topbar"><div className="frame">
+      <div className="brand"><BrandMark /> Manhwa Tracker</div>
+      <button type="button" className="quiet" onClick={async () => {
+        if ((await client.auth.signOut()).error) setError('Could not sign out. Try again.')
+      }}>Sign out</button>
+    </div></header>
+    <main className="frame library">
+      <div className="library-heading">
+        <h1>My library</h1>
+        <button className="primary" type="button" disabled={!entries} onClick={() => setEditing(null)}>+ Add series</button>
+      </div>
+      <nav className="tabs" aria-label="Library views">
+        {tabs.map(item => <button key={item} type="button" aria-current={tab === item ? 'page' : undefined}
+          onClick={() => setTab(item)}>{item}</button>)}
+      </nav>
+      <div className="filters">
+        {tab === 'All' && <>
+          <label className="search"><span aria-hidden="true">⌕</span><input type="search" aria-label="Search by title" placeholder="Search by title" value={search} onChange={event => setSearch(event.target.value)} /></label>
+          <select aria-label="Sort library" value={sort} onChange={event => setSort(event.target.value)}>
+            <option value="name-asc">Title A–Z</option><option value="name-desc">Title Z–A</option>
+            <option value="read">Recently read</option><option value="chapter">Highest chapter</option>
+          </select>
+        </>}
+        <label className="toggle"><input type="checkbox" checked={hideCaughtUp} onChange={event => setHideCaughtUp(event.target.checked)} /> Hide caught up</label>
+        {entries && <span className="result-count">{visible.length} series</span>}
+      </div>
+      {error && <div role="alert" className="notice error">{error} {!entries && <button onClick={() => { setError(''); setRetry(value => value + 1) }}>Retry</button>}</div>}
+      {limited && <p className="notice">MangaUpdates is unavailable in this browser. Showing cached metadata where available.</p>}
+      {!entries && !error && <p role="status" className="empty">Loading your library…</p>}
+      {entries && !visible.length && <p className="empty">{{
+        All: 'No series match your filters.',
+        'Last Read': 'Series appear here when you record a chapter.',
+        'Continue Reading': 'No series with known unread chapters.',
+        'It’s Back!': 'No series updated within your recency window.',
+      }[tab]}</p>}
+      <div className="series-grid">
+        {visible.map(({ entry, series, title }) => <SeriesCard
+          key={entry.id + ':' + entry.last_read_chapter + ':' + (series?.cover ?? '')}
+          entry={entry} series={series} title={title} busy={saving.includes(entry.id)} edit={() => setEditing(entry)}
+          saveChapter={chapter => {
+            const read = new Date()
+            const updated = timestamp(series?.updated)
+            return updateEntry(entry.id, {
+              last_read_chapter: chapter,
+              last_read_at: read.toISOString(),
+              last_updated_when_last_read: updated && updated <= read.getTime() ? new Date(updated).toISOString() : null,
+            }, entry.last_read_chapter)
+          }} />)}
+      </div>
+      <footer>
+        <span>Series metadata from <a href="https://www.mangaupdates.com/" target="_blank" rel="noreferrer">MangaUpdates</a></span>
+        {limited && <label>Load metadata cache <input type="file" accept=".json,application/json" onChange={async event => {
+          const file = event.target.files?.[0]
+          if (!file) return
+          try {
+            await importCatalog(file)
+            setError('')
+          } catch {
+            setError('Could not read a metadata cache for this library.')
+          }
+        }} /></label>}
+      </footer>
+    </main>
+    {editing !== undefined && <EntryEditor entry={editing} close={() => setEditing(undefined)} save={saveDetails} />}
+  </>
+}
+
