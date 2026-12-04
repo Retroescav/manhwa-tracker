@@ -28,7 +28,22 @@ jobs:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
         run: |
-          node --input-type=module -e "if (!process.env.VITE_SUPABASE_URL?.startsWith('https://') || !process.env.VITE_SUPABASE_PUBLISHABLE_KEY?.startsWith('sb_publishable_')) { console.error('Set the two public Supabase repository variables before deploying.'); process.exit(1) }"
+          node --input-type=module <<'NODE'
+          const required = {
+            VITE_SUPABASE_URL: /^https:\/\/[^\s\/]+\/?$/,
+            VITE_SUPABASE_PUBLISHABLE_KEY: /^sb_publishable_[A-Za-z0-9_-]+$/,
+          }
+          for (const [name, format] of Object.entries(required)) {
+            const value = process.env[name]
+            if (!value) {
+              console.error(`::error::${name} is missing from Actions repository variables.`)
+              process.exitCode = 1
+            } else if (!format.test(value)) {
+              console.error(`::error::${name} has an invalid format. Copy only the value, without quotes or spaces.`)
+              process.exitCode = 1
+            }
+          }
+          NODE
           npm run build
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
