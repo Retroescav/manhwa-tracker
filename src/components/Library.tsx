@@ -1,7 +1,7 @@
 ﻿import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { cachedCatalog, cacheSeries, day, fetchSeries, localCatalog } from '../services/mangaupdates'
+import { cachedCatalog, cacheSeries, day, fetchSeries, localCatalog, privateCatalog } from '../services/mangaupdates'
 import type { SeriesMetadata } from '../services/mangaupdates'
 import type { Database, EditableReadingEntry, ReadingEntry } from '../types/database'
 import { nextChapterUrl, webUrl } from '../utils/readingLink'
@@ -31,7 +31,7 @@ function isBack(entry: ReadingEntry, series: SeriesMetadata | undefined, now: nu
   return !!updated && updated <= now && now - updated <= window
 }
 
-function useCatalog(seriesIds: string) {
+function useCatalog(client: SupabaseClient<Database>, userId: string, seriesIds: string, refreshWindow: number) {
   const [catalog, setCatalog] = useState<Record<string, SeriesMetadata>>({})
   const [limited, setLimited] = useState(false)
   useEffect(() => {
@@ -39,9 +39,13 @@ function useCatalog(seriesIds: string) {
     const controller = new AbortController()
     const ids = new Set(seriesIds.split(','))
     async function load() {
-      const [stored, local] = await Promise.all([cachedCatalog().catch(() => []), localCatalog()])
+      const [stored, local, remote] = await Promise.all([
+        cachedCatalog().catch(() => []),
+        localCatalog(),
+        privateCatalog(client, userId).catch(() => []),
+      ])
       const merged: Record<string, SeriesMetadata> = {}
-      for (const entry of [...stored, ...local]) {
+      for (const entry of [...stored, ...local, ...remote]) {
         if (ids.has(entry.id) && (!merged[entry.id] || merged[entry.id].fetched <= entry.fetched)) {
           merged[entry.id] = entry
         }
@@ -50,6 +54,7 @@ function useCatalog(seriesIds: string) {
       setCatalog(merged)
       setLimited(false)
       void cacheSeries(Object.values(merged)).catch(() => {})
+      if (remote.length) return
       for (const id of ids) {
         if (controller.signal.aborted) return
         if (Date.now() - (merged[id]?.fetched ?? 0) < day) continue
@@ -71,7 +76,7 @@ function useCatalog(seriesIds: string) {
     }
     void load()
     return () => controller.abort()
-  }, [seriesIds])
+  }, [client, userId, seriesIds, refreshWindow])
   async function importCatalog(file: File) {
     const parsed: unknown = JSON.parse(await file.text())
     if (!Array.isArray(parsed)) throw new Error('Invalid catalog file')
@@ -221,6 +226,7 @@ export function Library({ client, userId }: { client: SupabaseClient<Database>; 
   const [hideCaughtUp, setHideCaughtUp] = useState(false)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
+  const [catalogLoaded, setCatalogLoaded] = useState(false)
   const [editing, setEditing] = useState<ReadingEntry | null | undefined>(undefined)
   const [saving, setSaving] = useState<string[]>([])
   const locks = useRef(new Set<string>())
@@ -244,7 +250,8 @@ export function Library({ client, userId }: { client: SupabaseClient<Database>; 
     return () => controller.abort()
   }, [client, userId, retry])
   const ids = (entries ?? []).flatMap(entry => entry.mangaupdates_id ? [entry.mangaupdates_id] : []).sort().join(',')
-  const { catalog, limited, importCatalog } = useCatalog(ids)
+  const { catalog, limited, importCatalog } = useCatalog(client, userId, ids, Math.floor(now / (30 * 60_000)))
+  const latestCatalogCheck = Math.max(0, ...Object.values(catalog).map(record => record.fetched))
   const library = (entries ?? []).map(entry => {
     const series = entry.mangaupdates_id ? catalog[entry.mangaupdates_id] : undefined
     const title = entry.manual_title || series?.title || fallbackTitle(entry)
@@ -335,7 +342,25 @@ export function Library({ client, userId }: { client: SupabaseClient<Database>; 
         {entries && <span className="result-count">{visible.length} series</span>}
       </div>
       {error && <div role="alert" className="notice error">{error} {!entries && <button onClick={() => { setError(''); setRetry(value => value + 1) }}>Retry</button>}</div>}
-      {limited && <p className="notice">MangaUpdates is unavailable in this browser. Showing cached metadata where available.</p>}
+      {limited && <div className="notice catalog-notice">
+        <p role="status">{catalogLoaded
+          ? 'Metadata cache loaded. Live MangaUpdates requests are unavailable.'
+          : 'MangaUpdates is unavailable in this browser. Load your metadata cache to show covers and chapter updates.'}</p>
+        <label className="catalog-upload">Load metadata cache
+          <input type="file" accept=".json,application/json" onChange={async event => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            if (!file) return
+            try {
+              await importCatalog(file)
+              setCatalogLoaded(true)
+              setError('')
+            } catch {
+              setError('Could not read a metadata cache for this library.')
+            }
+          }} />
+        </label>
+      </div>}
       {!entries && !error && <p role="status" className="empty">Loading your library…</p>}
       {entries && !visible.length && <p className="empty">{{
         All: 'No series match your filters.',
@@ -359,16 +384,7 @@ export function Library({ client, userId }: { client: SupabaseClient<Database>; 
       </div>
       <footer>
         <span>Series metadata from <a href="https://www.mangaupdates.com/" target="_blank" rel="noreferrer">MangaUpdates</a></span>
-        {limited && <label>Load metadata cache <input type="file" accept=".json,application/json" onChange={async event => {
-          const file = event.target.files?.[0]
-          if (!file) return
-          try {
-            await importCatalog(file)
-            setError('')
-          } catch {
-            setError('Could not read a metadata cache for this library.')
-          }
-        }} /></label>}
+        {!!latestCatalogCheck && <span>Last catalog update: {dateFormat.format(new Date(latestCatalogCheck))}</span>}
       </footer>
     </main>
     {editing !== undefined && <EntryEditor entry={editing} close={() => setEditing(undefined)} save={saveDetails} />}

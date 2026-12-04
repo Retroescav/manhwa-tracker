@@ -68,6 +68,10 @@ h1 { font-weight: 780; letter-spacing: -.045em; line-height: 1.1; font-size: cla
 .increment { background: #34254a; color: #e9d5ff; padding: .38rem .6rem; font-weight: 750; }
 .chapter-error { margin-top: .4rem; font-size: .875rem; }
 .notice, .empty { background: var(--panel); border: 1px solid var(--line); border-radius: .65rem; padding: .9rem 1rem; margin: .85rem 0; color: var(--muted); }
+.catalog-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
+.catalog-upload { position: relative; display: inline-block; padding: .5rem .75rem; border: 1px solid var(--line); border-radius: .55rem; color: var(--accent); cursor: pointer; }
+.catalog-upload:focus-within, .catalog-upload:hover { border-color: var(--accent); }
+.catalog-upload input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .error { color: #ffadae; }
 footer { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; color: var(--muted); padding-block: 1.5rem; font-size: .875rem; }
 .signin { min-height: 100dvh; display: grid; place-items: center; padding: 1.25rem; background: radial-gradient(ellipse at 50% 20%, #312242, transparent 62%); }

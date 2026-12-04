@@ -1,4 +1,7 @@
-﻿export type SeriesMetadata = {
+import type { SupabaseClient } from '@supabase/supabase-js'
+import type { Database } from '../types/database'
+
+export type SeriesMetadata = {
   id: string
   title: string
   cover: string | null
@@ -55,6 +58,13 @@ export async function localCatalog(): Promise<SeriesMetadata[]> {
   } catch {
     return []
   }
+}
+
+export async function privateCatalog(client: SupabaseClient<Database>, ownerId: string): Promise<SeriesMetadata[]> {
+  const { data, error } = await client.storage.from('mangaupdates-catalog').download(ownerId + '/catalog.json')
+  if (error || !data) return []
+  const records: unknown = JSON.parse(await data.text())
+  return Array.isArray(records) ? records : []
 }
 
 export async function fetchSeries(id: string, signal: AbortSignal): Promise<SeriesMetadata> {
