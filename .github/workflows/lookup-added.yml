@@ -1,0 +1,31 @@
+name: Resolve sources for one new series
+on:
+  workflow_dispatch:
+    inputs:
+      entry_id:
+        description: Reading entry UUID
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  lookup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: node scripts/lookup-source-ids.mjs --one
+        env:
+          ENTRY_ID: ${{ inputs.entry_id }}
+          SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          SUPABASE_CATALOG_SECRET: ${{ secrets.SUPABASE_CATALOG_SECRET }}
+      - name: Refresh matched providers for this entry
+        if: ${{ !cancelled() }}
+        run: node scripts/refresh-catalog.mjs --one
+        env:
+          ENTRY_ID: ${{ inputs.entry_id }}
+          SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          SUPABASE_CATALOG_SECRET: ${{ secrets.SUPABASE_CATALOG_SECRET }}

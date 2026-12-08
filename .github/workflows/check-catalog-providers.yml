@@ -1,0 +1,31 @@
+name: Check catalog provider access
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - provider: mangadex
+            id: a1c7c817-4e59-43b7-9365-09675a149a6f
+          - provider: mangabaka
+            id: '3397'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+      - name: Read public metadata using the refresh adapter
+        env:
+          PROVIDER: ${{ matrix.provider }}
+          SERIES_ID: ${{ matrix.id }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { sources } from './scripts/catalog-sources.mjs'
+          const result = await sources[process.env.PROVIDER](process.env.SERIES_ID)
+          console.log(result.title, result.highest_chapter, result.released_at)
+          NODE

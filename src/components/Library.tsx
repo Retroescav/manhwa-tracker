@@ -1,10 +1,10 @@
 ﻿import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { cachedCatalog, cacheSeries, day, fetchSeries, localCatalog, privateCatalog } from '../services/mangaupdates'
+import { cachedCatalog, cacheSeries, day, fetchSeries, localCatalog, privateCatalog, sourceCatalog } from '../services/mangaupdates'
 import type { SeriesMetadata } from '../services/mangaupdates'
 import type { Database, EditableReadingEntry, ReadingEntry } from '../types/database'
-import { nextChapterUrl, webUrl } from '../utils/readingLink'
+import { nextChapterUrl, readingLinkDetails, webUrl } from '../utils/readingLink'
 import { BrandMark } from './BrandMark'
 
 type Tab = 'All' | 'Last Read' | 'Continue Reading' | 'It’s Back!'
@@ -23,12 +23,12 @@ function chapterSetting(value: string) {
   return Number.isFinite(chapter) && chapter < Number.MAX_SAFE_INTEGER ? chapter : null
 }
 
-function isBack(entry: ReadingEntry, series: SeriesMetadata | undefined, now: number) {
-  const updated = timestamp(series?.updated)
-  const read = timestamp(entry.last_read_at)
-  const observed = timestamp(entry.last_updated_when_last_read)
-  const window = read && observed ? Math.max(day, read - observed) : 7 * day
-  return !!updated && updated <= now && now - updated <= window
+function oneMonthAgo(now: number) {
+  const cutoff = new Date(now)
+  const currentDay = cutoff.getDate()
+  cutoff.setDate(0) // Last day of the previous month, at the same local time.
+  cutoff.setDate(Math.min(currentDay, cutoff.getDate()))
+  return cutoff.getTime()
 }
 
 function useCatalog(client: SupabaseClient<Database>, userId: string, seriesIds: string, refreshWindow: number) {
@@ -39,13 +39,14 @@ function useCatalog(client: SupabaseClient<Database>, userId: string, seriesIds:
     const controller = new AbortController()
     const ids = new Set(seriesIds.split(','))
     async function load() {
-      const [stored, local, remote] = await Promise.all([
+      const [stored, local, remote, snapshots] = await Promise.all([
         cachedCatalog().catch(() => []),
         localCatalog(),
         privateCatalog(client, userId).catch(() => []),
+        sourceCatalog(client, [...ids].filter(id => id.includes('-'))).catch(() => []),
       ])
       const merged: Record<string, SeriesMetadata> = {}
-      for (const entry of [...stored, ...local, ...remote]) {
+      for (const entry of [...stored, ...local, ...remote, ...snapshots]) {
         if (ids.has(entry.id) && (!merged[entry.id] || merged[entry.id].fetched <= entry.fetched)) {
           merged[entry.id] = entry
         }
@@ -56,6 +57,7 @@ function useCatalog(client: SupabaseClient<Database>, userId: string, seriesIds:
       void cacheSeries(Object.values(merged)).catch(() => {})
       if (remote.length) return
       for (const id of ids) {
+        if (id.includes('-')) continue
         if (controller.signal.aborted) return
         if (Date.now() - (merged[id]?.fetched ?? 0) < day) continue
         try {
@@ -130,12 +132,13 @@ function SeriesCard({ entry, series, title, saveChapter, edit, busy }: {
       <div className="cover-initial" aria-hidden="true">{title.slice(0, 1)}</div>
       {cover && <img src={cover} alt="" loading="lazy" decoding="async" onError={() => setImageFailed(true)} />}
       <span className={hasUnread ? 'cover-status unread' : 'cover-status'}>
-        {hasUnread ? (entry.manual_latest_chapter == null ? 'MANGAUPDATES · CH. ' : 'CH. ') + latest
+        {hasUnread ? (entry.manual_latest_chapter == null ? (series?.highestProvider ?? 'MangaUpdates') + ' · CH. ' : 'CH. ') + latest
           : latest != null ? 'CAUGHT UP' : entry.mangaupdates_id ? 'NO CHAPTER DATA' : 'MANUAL'}
       </span>
     </div>
     <div className="series-body">
       <h2 title={title}>{title}</h2>
+      {series?.release && <small>Latest release: Ch. {series.release.chapter} · {series.release.provider} · {dateFormat.format(new Date(series.release.date))}</small>}
       <div className="series-meta">
         <span>{entry.last_read_at ? dateFormat.format(new Date(entry.last_read_at)) : 'No reading date'}</span>
         <button className="icon-btn edit" type="button" onClick={edit} aria-label={'Edit details for ' + title} title="Edit details">⋯</button>
@@ -175,6 +178,10 @@ function EntryEditor({ entry, close, save }: {
   save: (changes: EditableReadingEntry) => Promise<boolean>
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const [linkValue, setLinkValue] = useState(entry?.reading_url ?? '')
+  const [titleOverride, setTitleOverride] = useState<string | undefined>(entry ? entry.manual_title ?? '' : undefined)
+  const [chapterOverride, setChapterOverride] = useState<string>()
+  const suggested = readingLinkDetails(linkValue)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => { dialog.current?.showModal() }, [])
@@ -185,14 +192,29 @@ function EntryEditor({ entry, close, save }: {
     const id = read('id')
     const title = read('title')
     const link = read('link')
+    if (/https?:\/\//i.test(webUrl(link)?.pathname ?? '')) {
+      setError('Paste one reading link at a time.')
+      return
+    }
     const latest = read('latest')
+    const progress = read('progress')
+    const lastRead = progress ? chapterSetting(progress) : null
+    if (progress && lastRead === null) {
+      setError('Enter a non-negative number for your last read chapter.')
+      return
+    }
+    if (!id && !title) {
+      setError('Enter the series title so the tracker can look it up.')
+      return
+    }
     const chapter = latest ? chapterSetting(latest) : null
-    if ((!id && !title) || (id && !/^[1-9]\d*$/.test(id)) || (link && !webUrl(link)) || (latest && chapter === null)) {
+    if ((id && !/^[1-9]\d*$/.test(id)) || (link && !webUrl(link)) || (latest && chapter === null)) {
       setError('Enter a title or numeric MangaUpdates ID, a valid reading URL, and a non-negative chapter.')
       return
     }
     setBusy(true)
     if (await save({
+      ...(!entry && lastRead !== null ? { last_read_chapter: lastRead, last_read_at: new Date().toISOString() } : {}),
       mangaupdates_id: id || null,
       manual_title: title || null,
       reading_url: link || null,
@@ -208,10 +230,14 @@ function EntryEditor({ entry, close, save }: {
   return <dialog ref={dialog} onCancel={close} className="entry-editor">
     <form onSubmit={submit}>
       <h2>{entry ? 'Edit series' : 'Add series'}</h2>
-      <label>Manual title<input name="title" defaultValue={entry?.manual_title ?? ''} /></label>
-      <label>MangaUpdates ID<input name="id" inputMode="numeric" defaultValue={entry?.mangaupdates_id ?? ''} /></label>
-      <label>Reading link<input name="link" type="url" defaultValue={entry?.reading_url ?? ''} /></label>
-      <label>Latest available chapter (optional)<input name="latest" inputMode="decimal" defaultValue={entry?.manual_latest_chapter ?? ''} /></label>
+      <label>Reading link<input name="link" type="url" value={linkValue} onChange={event => setLinkValue(event.target.value)} /></label>
+      <label>Series title<input name="title" value={titleOverride ?? suggested.title} onChange={event => setTitleOverride(event.target.value)} /></label>
+      {!entry && <label>Last chapter read (optional)<input name="progress" inputMode="decimal" value={chapterOverride ?? suggested.chapter} onChange={event => setChapterOverride(event.target.value)} /></label>}
+      <details open={entry ? true : undefined}>
+        <summary>Optional details</summary>
+        <label>MangaUpdates ID<input name="id" inputMode="numeric" defaultValue={entry?.mangaupdates_id ?? ''} /></label>
+        <label>Latest available chapter<input name="latest" inputMode="decimal" defaultValue={entry?.manual_latest_chapter ?? ''} /></label>
+      </details>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="editor-actions"><button type="button" onClick={close}>Cancel</button><button className="primary" disabled={busy}>Save</button></div>
     </form>
@@ -249,20 +275,25 @@ export function Library({ client, userId }: { client: SupabaseClient<Database>; 
     })()
     return () => controller.abort()
   }, [client, userId, retry])
-  const ids = (entries ?? []).flatMap(entry => entry.mangaupdates_id ? [entry.mangaupdates_id] : []).sort().join(',')
+  const ids = (entries ?? []).flatMap(entry => entry.mangaupdates_id ? [entry.id, entry.mangaupdates_id] : [entry.id]).sort().join(',')
   const { catalog, limited, importCatalog } = useCatalog(client, userId, ids, Math.floor(now / (30 * 60_000)))
   const latestCatalogCheck = Math.max(0, ...Object.values(catalog).map(record => record.fetched))
   const library = (entries ?? []).map(entry => {
-    const series = entry.mangaupdates_id ? catalog[entry.mangaupdates_id] : undefined
+    const series = catalog[entry.id] ?? (entry.mangaupdates_id ? catalog[entry.mangaupdates_id] : undefined)
     const title = entry.manual_title || series?.title || fallbackTitle(entry)
     return { entry, series, title }
   })
+  const cutoff = oneMonthAgo(now)
   const visible = library.filter(({ entry, series, title }) => {
     const latest = entry.manual_latest_chapter ?? series?.latest
     if (hideCaughtUp && latest != null && latest <= entry.last_read_chapter) return false
-    if (tab === 'Last Read') return !!entry.last_read_at
+    const read = Date.parse(entry.last_read_at ?? '')
+    if (tab === 'Last Read') return read >= cutoff && read <= now
     if (tab === 'Continue Reading') return latest != null && latest > entry.last_read_chapter
-    if (tab === 'It’s Back!') return isBack(entry, series, now)
+    if (tab === 'It’s Back!') {
+      const unread = latest == null ? null : latest - entry.last_read_chapter
+      return read < cutoff && unread !== null && unread > 0 && unread < 10
+    }
     return title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())
   }).sort((a, b) => {
     if (tab === 'Last Read' || sort === 'read' && tab === 'All') return timestamp(b.entry.last_read_at) - timestamp(a.entry.last_read_at)
@@ -288,6 +319,7 @@ export function Library({ client, userId }: { client: SupabaseClient<Database>; 
         return false
       }
       const saved = result.data
+      if (changes.last_read_at) setNow(Date.now())
       setEntries(previous => previous?.map(entry => entry.id === id ? saved : entry) ?? null)
       return true
     } catch {
@@ -364,9 +396,9 @@ export function Library({ client, userId }: { client: SupabaseClient<Database>; 
       {!entries && !error && <p role="status" className="empty">Loading your library…</p>}
       {entries && !visible.length && <p className="empty">{{
         All: 'No series match your filters.',
-        'Last Read': 'Series appear here when you record a chapter.',
+        'Last Read': 'No matching series read in the past month.',
         'Continue Reading': 'No series with known unread chapters.',
-        'It’s Back!': 'No series updated within your recency window.',
+        'It’s Back!': 'No matching series last read over a month ago with fewer than 10 unread chapters.',
       }[tab]}</p>}
       <div className="series-grid">
         {visible.map(({ entry, series, title }) => <SeriesCard
@@ -383,7 +415,7 @@ export function Library({ client, userId }: { client: SupabaseClient<Database>; 
           }} />)}
       </div>
       <footer>
-        <span>Series metadata from <a href="https://www.mangaupdates.com/" target="_blank" rel="noreferrer">MangaUpdates</a></span>
+        <span>Series metadata from <a href="https://www.mangaupdates.com/" target="_blank" rel="noreferrer">MangaUpdates</a>, <a href="https://mangadex.org/">MangaDex</a>, and <a href="https://mangabaka.org/">MangaBaka</a></span>
         {!!latestCatalogCheck && <span>Last catalog update: {dateFormat.format(new Date(latestCatalogCheck))}</span>}
       </footer>
     </main>

@@ -19,9 +19,9 @@ PostgreSQL numeric preserves fractional chapters and rejects negative and nonfin
 ## Reading views
 
 - **All titles** shows every entry. Hide entries that are caught up only when a known available chapter is at or below their reading progress. Keep entries with unknown availability visible.
-- **Recently read** sorts by `last_read_at`. Store that time when the user records reading progress. For imported records with an unknown reading time, leave it empty. Sort recently added entries separately by `created_at`.
+- **Last Read** shows entries read within the past calendar month, including the exact cutoff, newest read first. Both reading-date filters use local time and clamp the cutoff to the previous month's last day when necessary. Entries with an unknown reading date appear in neither date-filtered view.
 - **Continue Reading** shows entries with a known chapter above the last read chapter. Sort by last read date, then title.
-- **It's back!** shows entries with a source update within the user's recency window. The global caught-up filter can hide entries in this view. When recording a read, save `last_read_at` and the latest known source update timestamp in `last_updated_when_last_read` in the same write. The window is the difference between those timestamps, with a minimum of one day and a seven-day fallback when either timestamp is unknown. Use the MangaUpdates series update timestamp as an approximation when available. A manual check time records when the user verified availability. A title leaves the view when the window expires.
+- **It's Back!** shows entries last read before that cutoff with a known, positive chapter gap below 10. The manual latest chapter takes precedence over the catalog chapter. Fractional chapters retain their precision.
 
 The public SDK key identifies the project. Supabase Auth supplies the user session. Column grants limit writable fields and RLS checks ownership on reads and writes. Verify isolation with two test users before enabling real progress writes.
 

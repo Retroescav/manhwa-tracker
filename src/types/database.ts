@@ -19,9 +19,28 @@ export type EditableReadingEntry = Partial<Pick<ReadingEntry,
   'manual_latest_checked_at'
 >>
 
+export type SourceSnapshot = {
+  entry_id: string
+  provider: string
+  external_id: string
+  title: string
+  cover: string | null
+  highest_chapter: number | null
+  release_chapter: number | null
+  released_at: string | null
+  metadata_updated_at: string | null
+  fetched_at: string
+}
+
 export type Database = {
   public: {
     Tables: {
+      tracker_source_snapshots: {
+        Row: SourceSnapshot
+        Insert: never
+        Update: never
+        Relationships: []
+      }
       reading_tracker: {
         Row: ReadingEntry
         Insert: Pick<ReadingEntry, 'user_id'> & EditableReadingEntry &

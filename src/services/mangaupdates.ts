@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { Database } from '../types/database'
+import type { Database, SourceSnapshot } from '../types/database'
 
 export type SeriesMetadata = {
   id: string
@@ -8,6 +8,39 @@ export type SeriesMetadata = {
   latest: number | null
   updated: string | null
   fetched: number
+  highestProvider?: string
+  release?: { provider: string, chapter: number, date: string }
+}
+
+const providerNames: Record<string, string> = {
+  mangaupdates: 'MangaUpdates', mangadex: 'MangaDex', mangabaka: 'MangaBaka',
+}
+
+export async function sourceCatalog(client: SupabaseClient<Database>, ids: string[]): Promise<SeriesMetadata[]> {
+  const groups = new Map<string, SourceSnapshot[]>()
+  for (let start = 0; start < ids.length; start += 60) {
+    const { data, error } = await client.from('tracker_source_snapshots').select('*').in('entry_id', ids.slice(start, start + 60))
+    if (error) throw error
+    for (const row of data) {
+      const group = groups.get(row.entry_id) ?? []
+      group.push(row)
+      groups.set(row.entry_id, group)
+    }
+  }
+  return Array.from(groups, ([id, rows]) => {
+    rows.sort((a, b) => (Date.parse(b.metadata_updated_at ?? '') || 0) - (Date.parse(a.metadata_updated_at ?? '') || 0)
+      || a.provider.localeCompare(b.provider))
+    const highest = rows.filter(row => row.highest_chapter !== null)
+      .sort((a, b) => b.highest_chapter! - a.highest_chapter!)[0]
+    const recent = rows.filter(row => row.release_chapter !== null && row.released_at)
+      .sort((a, b) => Date.parse(b.released_at!) - Date.parse(a.released_at!) || b.release_chapter! - a.release_chapter!)[0]
+    return {
+      id, title: rows[0].title, cover: rows.find(row => row.cover)?.cover ?? null,
+      latest: highest?.highest_chapter ?? null, highestProvider: highest && providerNames[highest.provider],
+      updated: recent?.released_at ?? null, fetched: Math.max(...rows.map(row => Date.parse(row.fetched_at))),
+      release: recent ? { provider: providerNames[recent.provider] ?? recent.provider, chapter: recent.release_chapter!, date: recent.released_at! } : undefined,
+    }
+  })
 }
 
 export const day = 86_400_000

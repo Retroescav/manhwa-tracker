@@ -32,3 +32,13 @@ The tracker downloads the owner's catalog from the private `mangaupdates-catalog
 1. Apply the private catalog migration to the intended Supabase project after authorization.
 2. Create a Supabase secret API key and store it in GitHub under **Settings → Secrets and variables → Actions → Secrets** as `SUPABASE_CATALOG_SECRET`. This privileged key is only for the catalog workflow. Keep it out of the frontend, `.env.local` and repository variables.
 3. Run **Refresh MangaUpdates catalog** from the Actions tab to verify the initial refresh. The workflow also runs once a day at 09:23 UTC. It reads linked IDs, spaces requests, and stops on access denial or throttling while keeping the previous catalog available.
+
+## Provider ID lookup
+
+The monthly workflow runs on the first day of the month at 08:37 UTC. The single-entry workflow takes one reading entry UUID. Both use the existing Supabase Actions secret. Search results must have a unique matching title before the worker records a provider ID. An absent or ambiguous match can be retried at the next monthly run. These workflows store provider identifiers only.
+
+After review and authorization, deploy the workflows on main and apply the provider-ID migration to a Supabase project with Vault and pg_net available. In Supabase Vault set tracker_actions_dispatch_url to https://api.github.com/repos/OWNER/REPO/actions/workflows/lookup-added.yml/dispatches and tracker_actions_token to a fine-grained token scoped to that repository with Actions write access. Inserts then queue an asynchronous GitHub dispatch. If dispatch delivery fails, rerun the single-entry workflow with the entry UUID or allow the monthly run to reconcile the library.
+
+## Multi-provider catalog refresh
+
+After the source ID migration, the reviewed snapshot migration must be applied before enabling the updated daily refresh. The daily job reads saved links, includes legacy MangaUpdates IDs, and writes one owner-readable snapshot per entry and provider. The on-add job uses the same refresh for a single UUID. Failed provider requests retain the previous snapshot. The UI uses the newest dated chapter release and the highest reported chapter independently. MangaBaka supplies descriptive metadata. A catalog edit or final chapter count does not establish an English release. Existing private JSON catalogs remain readable as a fallback. The manual Check catalog provider access workflow exercises the MangaDex and MangaBaka adapters without Supabase credentials.
