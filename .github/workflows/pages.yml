@@ -23,6 +23,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+      - name: Refresh reader directories
+        run: node scripts/refresh-reader-links.mjs
       - name: Build with public Supabase settings
         env:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
