@@ -2,7 +2,8 @@
 import { URL } from 'node:url'
 import process from 'node:process'
 import console from 'node:console'
-import { mkdir, rename, writeFile } from 'node:fs/promises'
+import { gunzipSync } from 'node:zlib'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const folder = new URL('../.reader-cache/', import.meta.url)
@@ -22,11 +23,7 @@ async function locations(url) {
     }
   }
 }
-for (const [host, sitemap, pattern] of [
-  ['asurascans.com', 'https://asurascans.com/sitemap-series.xml', /^https:\/\/asurascans\.com\/comics\/[^/?#]+\/?$/],
-  ['mgeko.cc', 'https://www.mgeko.cc/sitemap_2.xml', /^https:\/\/www\.mgeko\.cc\/manga\/[^/?#]+\/?$/],
-  ['comix.to', 'https://comix.to/sitemap/index.xml', /^https:\/\/comix\.to\/title\/[^/?#]+\/?$/],
-]) {
+async function seriesUrls(host, sitemap, pattern) {
   const root = await locations(sitemap)
   const urls = new Set(root.filter(url => pattern.test(url)))
   for (const sub of root.filter(url => /^https:\/\/comix\.to\/sitemap\/list-\d+\.xml$/.test(url))) {
@@ -34,10 +31,27 @@ for (const [host, sitemap, pattern] of [
     await delay(100)
   }
   if (!urls.size) throw new Error('No series found for ' + host)
+  return [...urls]
+}
+
+for (const [host, sitemap, pattern] of [
+  ['asurascans.com', 'https://asurascans.com/sitemap-series.xml', /^https:\/\/asurascans\.com\/comics\/[^/?#]+\/?$/],
+  ['mgeko.cc', 'https://www.mgeko.cc/sitemap_2.xml', /^https:\/\/www\.mgeko\.cc\/manga\/[^/?#]+\/?$/],
+  ['comix.to', 'https://comix.to/sitemap/index.xml', /^https:\/\/comix\.to\/title\/[^/?#]+\/?$/],
+]) {
+  let urls
+  try {
+    urls = await seriesUrls(host, sitemap, pattern)
+  } catch (error) {
+    console.warn(host, error.message, 'Using the bundled public sitemap snapshot.')
+    const snapshot = new URL('./reader-snapshots/' + host + '.json.gz', import.meta.url)
+    urls = JSON.parse(gunzipSync(await readFile(snapshot)).toString('utf8'))
+  }
   const output = new URL(host + '.json', folder)
   const temporary = new URL(host + '.' + process.pid + '.tmp', folder)
-  await writeFile(temporary, JSON.stringify([...urls]))
+  await writeFile(temporary, JSON.stringify(urls))
   await rename(temporary, output)
-  console.log(host, urls.size, 'series')
+  console.log(host, urls.length, 'series')
 }
+
 
