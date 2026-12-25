@@ -69,6 +69,7 @@ async function resolve(entry) {
   const { data: links, error } = await db.from('tracker_source_ids').select('provider,external_id').eq('entry_id', entry.id)
   if (error) throw error
   const ids = Object.fromEntries(links.map(link => [link.provider, link.external_id]))
+  if (entry.mangabaka_id) ids.mangabaka = String(entry.mangabaka_id)
   if (entry.mangaupdates_id) ids.mangaupdates = entry.mangaupdates_id
   let title = entry.manual_title
   for (const [provider, adapter] of Object.entries(providers)) {
@@ -79,7 +80,8 @@ async function resolve(entry) {
           const currentTitle = await adapter.title(id)
           title ||= currentTitle
         } catch (error) {
-          if (error.status !== 404 || (provider === 'mangaupdates' && entry.mangaupdates_id)) throw error
+          if (error.status !== 404 || (provider === 'mangaupdates' && entry.mangaupdates_id)
+            || (provider === 'mangabaka' && entry.mangabaka_id)) throw error
           id = null
         }
       }
@@ -102,7 +104,7 @@ async function resolve(entry) {
 
 let cursor
 do {
-  let query = db.from('reading_tracker').select('id,manual_title,mangaupdates_id').order('id').limit(200)
+  let query = db.from('reading_tracker').select('id,mangabaka_id,manual_title,mangaupdates_id').order('id').limit(200)
   if (one) query = query.eq('id', ENTRY_ID)
   if (cursor) query = query.gt('id', cursor)
   const { data, error } = await query

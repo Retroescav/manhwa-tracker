@@ -9,6 +9,7 @@ export type SeriesMetadata = {
   updated: string | null
   fetched: number
   highestProvider?: string
+  rating?: string
   release?: { provider: string, chapter: number, date: string }
 }
 
@@ -28,10 +29,9 @@ export async function sourceCatalog(client: SupabaseClient<Database>, ids: strin
     }
   }
   return Array.from(groups, ([id, rows]) => {
-    rows.sort((a, b) => (Date.parse(b.metadata_updated_at ?? '') || 0) - (Date.parse(a.metadata_updated_at ?? '') || 0)
-      || a.provider.localeCompare(b.provider))
-    const highest = rows.filter(row => row.highest_chapter !== null)
-      .sort((a, b) => b.highest_chapter! - a.highest_chapter!)[0]
+    const priority = ['mangabaka', 'mangaupdates', 'mangadex']
+    rows.sort((a, b) => priority.indexOf(a.provider) - priority.indexOf(b.provider))
+    const highest = rows.find(row => row.highest_chapter !== null)
     const recent = rows.filter(row => row.release_chapter !== null && row.released_at)
       .sort((a, b) => Date.parse(b.released_at!) - Date.parse(a.released_at!) || b.release_chapter! - a.release_chapter!)[0]
     return {

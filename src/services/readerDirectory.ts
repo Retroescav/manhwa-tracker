@@ -9,6 +9,11 @@ const directories: Record<string, string> = {
   'mgeko.cc': 'https://www.mgeko.cc/sitemap_2.xml',
   'comix.to': 'https://comix.to/sitemap/index.xml',
 }
+export const defaultReaderSites = Object.keys(directories)
+const bundled = import.meta.glob<string>('../../scripts/reader-snapshots/*.json.gz', {
+  eager: true, query: '?url', import: 'default',
+})
+
 export function canonicalReader(host: string) {
   if (['asuracomic.net', 'asuratoon.com', 'asurascans.net'].includes(host)) return 'asurascans.com'
   if (['mgeko.com', 'mangageko.com'].includes(host)) return 'mgeko.cc'
@@ -17,30 +22,13 @@ export function canonicalReader(host: string) {
 
 type Index = Map<string, string | null>
 const loaded = new Map<string, Promise<Index>>()
-async function sitemap(url: string) {
-  const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(15000) })
-  if (!response.ok) throw new Error('Reader unavailable')
-  const xml = await response.text()
-  const urls = [...xml.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/g)].map(match => match[1])
-  if (!urls.length) throw new Error('Empty directory')
-  return urls
-}
-
 async function load(host: string) {
   const snapshot = snapshots['../../.reader-cache/' + host + '.json']
-  let urls: string[]
-  if (snapshot) {
-    const response = await fetch(snapshot)
-    if (!response.ok) throw new Error('Reader directory unavailable')
-    urls = await response.json()
-  } else {
-    urls = await sitemap(directories[host])
-    if (host === 'comix.to') {
-      const pages = urls.filter(url => /^https:\/\/comix\.to\/sitemap\/list-\d+\.xml$/.test(url))
-      urls = []
-      for (const page of pages) urls.push(...await sitemap(page))
-    }
-  }
+  const archive = bundled['../../scripts/reader-snapshots/' + host + '.json.gz']
+  const response = await fetch(snapshot ?? archive)
+  if (!response.ok || !response.body) throw new Error('Reader directory unavailable')
+  const urls: string[] = snapshot || response.headers.get('content-encoding')?.includes('gzip') ? await response.json()
+    : await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json()
   const index: Index = new Map()
   for (const url of urls) {
     if (readerHost(url) !== host) continue

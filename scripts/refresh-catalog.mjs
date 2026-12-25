@@ -9,13 +9,14 @@ if (one && !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(ENTRY_ID ?? ''
 const db = createClient(SUPABASE_URL, SUPABASE_CATALOG_SECRET, { auth: { persistSession: false, autoRefreshToken: false } })
 let cursor
 do {
-  let query = db.from('reading_tracker').select('id,mangaupdates_id,tracker_source_ids(provider,external_id)').order('id').limit(200)
+  let query = db.from('reading_tracker').select('id,mangabaka_id,mangaupdates_id,tracker_source_ids(provider,external_id)').order('id').limit(200)
   if (one) query = query.eq('id', ENTRY_ID)
   if (cursor) query = query.gt('id', cursor)
   const { data, error } = await query
   if (error) throw error
   for (const entry of data) {
     const ids = Object.fromEntries(entry.tracker_source_ids.map(link => [link.provider, link.external_id]))
+    if (entry.mangabaka_id) ids.mangabaka = String(entry.mangabaka_id)
     if (entry.mangaupdates_id) ids.mangaupdates = entry.mangaupdates_id
     for (const [provider, fetchSnapshot] of Object.entries(sources)) {
       const id = ids[provider]

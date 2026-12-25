@@ -48,7 +48,7 @@ export const sources = {
     const { data } = await json('https://api.mangabaka.org/v1/series/' + encodeURIComponent(id))
     if (String(data.id) !== id || !data.title) throw new Error('Invalid series detail')
     return { title: data.title, cover: data.cover?.x250?.x1 ?? null, metadata_updated_at: date(data.last_updated_at),
-      highest_chapter: null, release_chapter: null, released_at: null }
+      highest_chapter: chapter(data.total_chapters), release_chapter: null, released_at: null }
   },
   async mangadex(id) {
     const base = 'https://api.mangadex.org/manga/' + encodeURIComponent(id)

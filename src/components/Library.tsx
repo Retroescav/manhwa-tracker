@@ -1,4 +1,5 @@
-﻿import { readerSites } from '../services/discovery'
+import { ReadingAnchor } from './ReadingAnchor'
+import { readerSites } from '../services/discovery'
 import { Lookup, Recommendations } from './Recommendations'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
@@ -9,8 +10,8 @@ import type { Database, EditableReadingEntry, ReadingEntry } from '../types/data
 import { nextChapterUrl, readingLinkDetails, webUrl } from '../utils/readingLink'
 import { BrandMark } from './BrandMark'
 
-type Tab = 'All' | 'Last Read' | 'Continue Reading' | 'It’s Back!' | 'Recommendations'
-const tabs: Tab[] = ['All', 'Last Read', 'Continue Reading', 'It’s Back!', 'Recommendations']
+type Tab = 'All' | 'Last Read' | 'Continue Reading' | 'It’s Back!' | 'Recommendations' | 'Explore'
+const tabs: Tab[] = ['All', 'Last Read', 'Continue Reading', 'It’s Back!', 'Recommendations', 'Explore']
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 
 function timestamp(value: string | null | undefined) {
@@ -41,25 +42,35 @@ function useCatalog(client: SupabaseClient<Database>, userId: string, seriesIds:
     const controller = new AbortController()
     const ids = new Set(seriesIds.split(','))
     async function load() {
-      const [stored, local, remote, snapshots] = await Promise.all([
+      const [stored, local, remote, snapshots, baka] = await Promise.all([
         cachedCatalog().catch(() => []),
         localCatalog(),
         privateCatalog(client, userId).catch(() => []),
         sourceCatalog(client, [...ids].filter(id => id.includes('-'))).catch(() => []),
+        client.rpc('baka_library', {}).abortSignal(controller.signal),
       ])
       const merged: Record<string, SeriesMetadata> = {}
-      for (const entry of [...stored, ...local, ...remote, ...snapshots]) {
+      for (const entry of [...stored, ...local, ...remote]) {
         if (ids.has(entry.id) && (!merged[entry.id] || merged[entry.id].fetched <= entry.fetched)) {
           merged[entry.id] = entry
         }
       }
       if (controller.signal.aborted) return
+      for (const row of snapshots) merged[row.id] = row
+      for (const row of baka.data ?? []) {
+        const existing = merged[row.entry_id]
+        merged[row.entry_id] = {
+          ...existing, rating: row.rating, id: row.entry_id, title: row.title, cover: row.cover ?? existing?.cover ?? null,
+          latest: row.chapters ?? existing?.latest ?? null,
+          highestProvider: row.chapters != null ? 'MangaBaka' : existing?.highestProvider,
+          updated: existing?.updated ?? null, fetched: Date.now(),
+        }
+      }
       setCatalog(merged)
       setLimited(false)
       void cacheSeries(Object.values(merged)).catch(() => {})
-      if (remote.length) return
       for (const id of ids) {
-        if (id.includes('-')) continue
+        if (id.includes('-') || remote.some(row => row.id === id)) continue
         if (controller.signal.aborted) return
         if (Date.now() - (merged[id]?.fetched ?? 0) < day) continue
         try {
@@ -113,7 +124,8 @@ function fallbackTitle(entry: ReadingEntry) {
   return 'MangaUpdates #' + entry.mangaupdates_id
 }
 
-function SeriesCard({ entry, series, title, saveChapter, edit, busy }: {
+function SeriesCard({ entry, series, title, saveChapter, edit, busy, privateView }: {
+  privateView: boolean
   entry: ReadingEntry
   series?: SeriesMetadata
   title: string
@@ -129,7 +141,7 @@ function SeriesCard({ entry, series, title, saveChapter, edit, busy }: {
   const hasUnread = latest != null && latest > entry.last_read_chapter
   const cover = imageFailed ? null : webUrl(series?.cover ?? null)?.href
   return <article className="series-card">
-    {reading && <a className="card-link" aria-label={'Open next chapter of ' + title} href={reading} target="_blank" rel="noreferrer" />}
+    {reading && <ReadingAnchor privateView={privateView} className="card-link" label={'Open next chapter of ' + title} href={reading} />}
     <div className="cover">
       <div className="cover-initial" aria-hidden="true">{title.slice(0, 1)}</div>
       {cover && <img src={cover} alt="" loading="lazy" decoding="async" onError={() => setImageFailed(true)} />}
@@ -175,7 +187,8 @@ function SeriesCard({ entry, series, title, saveChapter, edit, busy }: {
   </article>
 }
 
-function EntryEditor({ entry, initialTitle, initialUrl, initialId, sites, close, save }: {
+function EntryEditor({ entry, initialTitle, initialUrl, initialId, sites, close, save, privateView }: {
+  privateView: boolean
   sites: string[]
   initialId: string
   initialTitle: string
@@ -240,7 +253,7 @@ function EntryEditor({ entry, initialTitle, initialUrl, initialId, sites, close,
     <form onSubmit={submit}>
       <h2>{entry ? 'Edit series' : 'Add series'}</h2>
       <label>Reading link<input name="link" type="url" value={linkValue} onChange={event => setLinkValue(event.target.value)} /></label>
-      {!linkValue && lookupTitle && <Lookup key={lookupTitle} title={lookupTitle} mu={entry?.mangaupdates_id ?? initialId} sites={sites} select={setLinkValue} />}
+      {!linkValue && lookupTitle && <Lookup privateView={privateView} bakaId={entry?.mangabaka_id} key={lookupTitle} title={lookupTitle} mu={entry?.mangaupdates_id ?? initialId} sites={sites} select={setLinkValue} />}
       <label>Series title<input name="title" value={titleOverride ?? suggested.title} onChange={event => setTitleOverride(event.target.value)} /></label>
       {!entry && <label>Last chapter read (optional)<input name="progress" inputMode="decimal" value={chapterOverride ?? suggested.chapter} onChange={event => setChapterOverride(event.target.value)} /></label>}
       <details open={entry ? true : undefined}>
@@ -255,16 +268,24 @@ function EntryEditor({ entry, initialTitle, initialUrl, initialId, sites, close,
 }
 
 export function Library({ client, userId }: { client: SupabaseClient<Database>; userId: string }) {
+  const discoveryCache = useRef(new Map<string, { rows: import('../types/database').BakaSeries[], at: number }>())
   const [entries, setEntries] = useState<ReadingEntry[] | null>(null)
   const [tab, setTab] = useState<Tab>('All')
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState('name-asc')
   const [hideCaughtUp, setHideCaughtUp] = useState(false)
+  const contentKey = 'tracker:sexual-only:' + userId
+  const [sexualOnly, setSexualOnly] = useState(() => {
+    try { return localStorage.getItem(contentKey) === 'true' } catch { return false }
+  })
+  function toggleContent() {
+    setSexualOnly(!sexualOnly)
+    try { localStorage.setItem(contentKey, String(!sexualOnly)) } catch { /* Keep the in-session selection. */ }
+  }
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const [catalogLoaded, setCatalogLoaded] = useState(false)
   const [editing, setEditing] = useState<ReadingEntry | null | undefined>(undefined)
-  const [pick, setPick] = useState<{ title: string, url: string, mu: string } | null>(null)
   const [saving, setSaving] = useState<string[]>([])
   const locks = useRef(new Set<string>())
   const [now, setNow] = useState(Date.now)
@@ -290,13 +311,19 @@ export function Library({ client, userId }: { client: SupabaseClient<Database>; 
   const { catalog, limited, importCatalog } = useCatalog(client, userId, ids, Math.floor(now / (30 * 60_000)))
   const latestCatalogCheck = Math.max(0, ...Object.values(catalog).map(record => record.fetched))
   const library = (entries ?? []).map(entry => {
-    const series = catalog[entry.id] ?? (entry.mangaupdates_id ? catalog[entry.mangaupdates_id] : undefined)
+    const primary = catalog[entry.id]
+    const fallback = entry.mangaupdates_id ? catalog[entry.mangaupdates_id] : undefined
+    const series = primary ? { ...primary, cover: primary.cover ?? fallback?.cover ?? null,
+      latest: primary.latest ?? fallback?.latest ?? null,
+      highestProvider: primary.latest != null ? primary.highestProvider : 'MangaUpdates' } : fallback
     const title = entry.manual_title || series?.title || fallbackTitle(entry)
     return { entry, series, title }
   })
   const sites = readerSites(library.map(({ entry }) => entry.reading_url))
   const cutoff = oneMonthAgo(now)
   const visible = library.filter(({ entry, series, title }) => {
+    const sexual = ['erotica', 'pornographic'].includes(series?.rating ?? '')
+    if (sexual !== sexualOnly) return false
     const latest = entry.manual_latest_chapter ?? series?.latest
     if (hideCaughtUp && latest != null && latest <= entry.last_read_chapter) return false
     const read = Date.parse(entry.last_read_at ?? '')
@@ -368,13 +395,20 @@ export function Library({ client, userId }: { client: SupabaseClient<Database>; 
     <main className="frame library">
       <div className="library-heading">
         <h1>My library</h1>
-        <button className="primary" type="button" disabled={!entries} onClick={() => { setPick(null); setEditing(null) }}>+ Add series</button>
+        <button className="primary" type="button" disabled={!entries} onClick={() => { setEditing(null) }}>+ Add series</button>
       </div>
+      <button type="button" className="content-mode" aria-label="Sexual content only" title="Sexual content only" aria-pressed={sexualOnly} onClick={toggleContent}>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+          <rect x="5" y="10" width="14" height="11" rx="2" />
+          <path d={sexualOnly ? 'M9 10V7a4 4 0 0 1 8 0' : 'M8 10V7a4 4 0 0 1 8 0v3'} />
+          <path d="M12 15v2" />
+        </svg>
+      </button>
       <nav className="tabs" aria-label="Library views">
         {tabs.map(item => <button key={item} type="button" aria-current={tab === item ? 'page' : undefined}
           onClick={() => setTab(item)}>{item}</button>)}
       </nav>
-      {tab !== 'Recommendations' && <div className="filters">
+      {tab !== 'Recommendations' && tab !== 'Explore' && <div className="filters">
         {tab === 'All' && <>
           <label className="search"><span aria-hidden="true">⌕</span><input type="search" aria-label="Search by title" placeholder="Search by title" value={search} onChange={event => setSearch(event.target.value)} /></label>
           <select aria-label="Sort library" value={sort} onChange={event => setSort(event.target.value)}>
@@ -406,17 +440,16 @@ export function Library({ client, userId }: { client: SupabaseClient<Database>; 
         </label>
       </div>}
       {!entries && !error && <p role="status" className="empty">Loading your library…</p>}
-      {entries && tab === 'Recommendations' && <Recommendations sites={sites}
-        library={library.map(({ title, entry }) => ({ title, mu: entry.mangaupdates_id }))}
-        add={(item, url) => { setPick({ title: item.title, url, mu: item.mu }); setEditing(null) }} />}
-      {entries && tab !== 'Recommendations' && !visible.length && <p className="empty">{{
+      {entries && (tab === 'Recommendations' || tab === 'Explore') && <Recommendations adult={sexualOnly} sites={sites} key={tab + sexualOnly} cache={discoveryCache.current} libraryKey={ids} client={client} userId={userId} recommend={tab === 'Recommendations'}
+        add={(item, url) => saveDetails({ reading_url: url ?? null, manual_title: item.title, mangabaka_id: item.id, mangaupdates_id: item.mu })} />}
+      {entries && tab !== 'Recommendations' && tab !== 'Explore' && !visible.length && <p className="empty">{{
         All: 'No series match your filters.',
         'Last Read': 'No matching series read in the past month.',
         'Continue Reading': 'No series with known unread chapters.',
         'It’s Back!': 'No matching series last read over a month ago with fewer than 10 unread chapters.',
       }[tab]}</p>}
       <div className="series-grid">
-        {tab !== 'Recommendations' && visible.map(({ entry, series, title }) => <SeriesCard
+        {tab !== 'Recommendations' && tab !== 'Explore' && visible.map(({ entry, series, title }) => <SeriesCard privateView={sexualOnly}
           key={entry.id + ':' + entry.last_read_chapter + ':' + (series?.cover ?? '')}
           entry={entry} series={series} title={title} busy={saving.includes(entry.id)} edit={() => setEditing(entry)}
           saveChapter={chapter => {
@@ -434,7 +467,7 @@ export function Library({ client, userId }: { client: SupabaseClient<Database>; 
         {!!latestCatalogCheck && <span>Last catalog update: {dateFormat.format(new Date(latestCatalogCheck))}</span>}
       </footer>
     </main>
-    {editing !== undefined && <EntryEditor sites={sites} initialId={editing ? '' : pick?.mu ?? ''} initialTitle={editing ? library.find(row => row.entry.id === editing.id)?.title ?? '' : pick?.title ?? ''} initialUrl={editing ? '' : pick?.url ?? ''} entry={editing} close={() => setEditing(undefined)} save={saveDetails} />}
+    {editing !== undefined && <EntryEditor privateView={sexualOnly} sites={sites} initialId="" initialTitle={editing ? library.find(row => row.entry.id === editing.id)?.title ?? '' : ''} initialUrl="" entry={editing} close={() => setEditing(undefined)} save={saveDetails} />}
   </>
 }
 

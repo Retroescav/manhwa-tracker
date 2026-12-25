@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   font: 100%/1.5 "Geist", "Inter", system-ui, sans-serif;
   color: #f1eef8;
   background: #111016;
@@ -93,3 +93,7 @@ footer { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; color: 
   .search input { width: 100%; }
   .series-body { padding: .55rem; }
 }
+.discovery-tags { display: flex; gap: .3rem; margin: .4rem 0 .65rem; min-height: 1.45rem; }
+.discovery-tags span { min-width: 0; max-width: 100%; padding: .12rem .45rem; border-radius: .4rem; background: #30283c; color: #dfd1ed; font-size: .75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.content-mode { margin-bottom: .45rem; padding: .25rem .45rem; min-height: 24px; background: transparent; border: 1px solid transparent; color: var(--muted); font-size: .78rem; }
+.content-mode[aria-pressed="true"] { background: transparent; color: var(--accent); text-decoration: underline; text-underline-offset: .22em; }

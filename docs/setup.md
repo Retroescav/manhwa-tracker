@@ -42,3 +42,15 @@ After review and authorization, deploy the workflows on main and apply the provi
 ## Multi-provider catalog refresh
 
 After the source ID migration, the reviewed snapshot migration must be applied before enabling the updated daily refresh. The daily job reads saved links, includes legacy MangaUpdates IDs, and writes one owner-readable snapshot per entry and provider. The on-add job uses the same refresh for a single UUID. Failed provider requests retain the previous snapshot. The UI uses the newest dated chapter release and the highest reported chapter independently. MangaBaka supplies descriptive metadata. A catalog edit or final chapter count does not establish an English release. Existing private JSON catalogs remain readable as a fallback. The manual Check catalog provider access workflow exercises the MangaDex and MangaBaka adapters without Supabase credentials.
+
+## MangaBaka discovery catalog
+
+Explore and Recommendations use an owner-only catalog from the [official MangaBaka v2 SQLite dump](https://mangabaka.org/developers/dumps). Download the archive, verify its published SHA-256, and extract it locally. Keep the bundled license and [provider attributions](https://mangabaka.org/about/data-license). Only manga and manhwa discovery metadata is copied, not cover images or reading history.
+
+Use Python 3 to generate an import outside the repository (the output path must be new):
+
+    python scripts/import-baka.py /path/to/series.sqlite OWNER_UUID /path/to/catalog.sql
+
+After authorization, apply the discovery migration first, then run the generated file using psql with an administrative connection. The transaction stages the complete snapshot, updates changed records and removes obsolete catalog records for that owner. It does not delete library entries or dismissals. Repeat with a newer dump to refresh discovery. Allow space for staging and database write activity in addition to the final catalog.
+
+Recommendations use your library tags and negative feedback; global popularity breaks ties and supplies cold-start picks. MangaBaka chapter totals describe publication, not availability at a reader URL. Discovery defaults to safe and suggestive series; the shared content toggle switches every tab to erotica and pornographic series only. The library keeps unclassified manual and legacy entries accessible.
